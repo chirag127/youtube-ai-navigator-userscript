@@ -1,0 +1,19 @@
+{
+  "name": "youtube-ai-navigator-userscript",
+  "version": "1.0.0",
+  "private": true,
+  "description": "YouTube AI Navigator as a userscript: AI summaries, chat, comment analysis, smart segments, SponsorBlock and an interactive transcript.",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.cjs",
+    "check": "node scripts/check.cjs",
+    "test": "node --test tests/",
+    "lint": "node scripts/check.cjs && node build.cjs && node scripts/verify-build.cjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "jsdom": "^27.4.0"
+  }
+}
