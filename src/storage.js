@@ -21,6 +21,7 @@
     }
 
     get(videoId, type) {
+      if (!this.index().some(e => e.videoId === videoId)) return null;
       const entry = this.store.get(this.prefix + videoId, null);
       if (!entry || typeof entry !== 'object') return null;
       const item = entry[type];
@@ -30,13 +31,20 @@
 
     set(videoId, type, data) {
       const key = this.prefix + videoId;
-      const entry = { ...(this.store.get(key, null) || {}) };
-      entry[type] = { at: this.now(), data };
-      this.store.set(key, entry);
-      const idx = this.index().filter(e => e.videoId !== videoId);
-      idx.unshift({ videoId, at: this.now() });
-      for (const old of idx.splice(this.maxEntries)) this.store.del(this.prefix + old.videoId);
+      const previousIndex = this.index();
+      const indexed = previousIndex.some(e => e.videoId === videoId);
+      const previous = this.store.get(key, null);
+      const entry = indexed ? { ...previous } : {};
+      const at = this.now();
+      entry[type] = { at, data };
+      // Never revive an orphan from an earlier failed write, even if this write fails too.
+      if (!indexed && previous !== null) this.store.del(key);
+      const idx = [{ videoId, at }, ...previousIndex.filter(e => e.videoId !== videoId)];
+      // Reserve cleanup tracking before writing data; retain evictions until their deletes succeed.
       this.store.set(this.indexKey, idx);
+      this.store.set(key, entry);
+      for (const old of idx.slice(this.maxEntries)) this.store.del(this.prefix + old.videoId);
+      this.store.set(this.indexKey, idx.slice(0, this.maxEntries));
     }
 
     clear(videoId) {

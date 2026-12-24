@@ -31,6 +31,42 @@ test('config set/get, secrets stay out of exported JSON', () => {
   assert.equal({}.polluted, undefined);
 });
 
+test('GM storage failures are reported without changing fallback state', () => {
+  let fail = false;
+  const store = C.createStore({
+    setValue() { if (fail) throw new Error('storage full'); },
+    deleteValue() { if (fail) throw new Error('storage full'); },
+  });
+  store.set('saved', 'before');
+  fail = true;
+  assert.throws(() => store.set('saved', 'after'), /storage full/);
+  assert.equal(store.get('saved'), 'before');
+  assert.throws(() => store.del('saved'), /storage full/);
+  assert.equal(store.get('saved'), 'before');
+});
+
+test('failed configuration writes preserve active settings and do not notify listeners', () => {
+  const store = memoryStore();
+  const cm = new C.ConfigManager(store);
+  cm.set('ai.summaryLength', 'long');
+  const before = cm.exportJSON();
+  let notifications = 0;
+  cm.subscribe(() => notifications++);
+  store.set = () => { throw new Error('storage full'); };
+  const changes = [
+    () => cm.set('ai.summaryLength', 'short'),
+    () => cm.save({ ai: { summaryLength: 'short' } }),
+    () => cm.importJSON('{"ai":{"summaryLength":"short"}}'),
+    () => cm.reset(),
+  ];
+  for (const change of changes) {
+    assert.throws(change, /storage full/);
+    assert.equal(cm.exportJSON(), before);
+    assert.equal(notifications, 0);
+    assert.equal(store.get(C.STORAGE_KEYS.CONFIG).ai.summaryLength, 'long');
+  }
+});
+
 test('config import validates providers and reset restores defaults', () => {
   const cm = configManager();
   assert.throws(() => cm.importJSON('[]'), /JSON object/);
@@ -218,6 +254,106 @@ test('kit adapter converts rem, hoists @property and scopes tokens to the shadow
   assert.ok(!out.includes('@property'));
   assert.match(out, /\.x:is\(\.dark \*\)/);
 });
+
+test('cache never exposes unindexed data, including after clearAll and a later write', () => {
+  const store = memoryStore();
+  const cache = new ST.VideoCache(store);
+  store.set(C.STORAGE_KEYS.CACHE_PREFIX + 'orphan', { metadata: { at: Date.now(), data: 'old' } });
+  assert.equal(cache.get('orphan', 'metadata'), null);
+  cache.clearAll();
+  assert.equal(cache.get('orphan', 'metadata'), null);
+  cache.set('orphan', 'summary', 'new');
+  assert.equal(cache.get('orphan', 'metadata'), null);
+  assert.equal(cache.get('orphan', 'summary'), 'new');
+});
+
+test('cache does not revive an orphan when its replacement write fails', () => {
+  const store = memoryStore();
+  const cache = new ST.VideoCache(store);
+  const key = C.STORAGE_KEYS.CACHE_PREFIX + 'orphan';
+  store.set(key, { metadata: { at: Date.now(), data: 'old' } });
+  const set = store.set;
+  const fault = new Error('entry write');
+  store.set = (k, value) => {
+    if (k === key) throw fault;
+    return set(k, value);
+  };
+  assert.throws(() => cache.set('orphan', 'summary', 'new'), error => error === fault);
+  assert.equal(cache.get('orphan', 'metadata'), null);
+  assert.equal(cache.get('orphan', 'summary'), null);
+  store.set = set;
+  new ST.VideoCache(store).clearAll();
+  assert.equal(store.map.has(key), false);
+});
+
+for (const failure of ['index reservation', 'entry write', 'eviction delete', 'final index']) {
+  test(`cache retains cleanup tracking after failed ${failure}`, () => {
+    const store = memoryStore();
+    const cache = new ST.VideoCache(store, { maxEntries: 1 });
+    cache.set('old', 'metadata', 'old');
+    const set = store.set;
+    const del = store.del;
+    let indexWrites = 0;
+    const fault = new Error(failure);
+    store.set = (key, value) => {
+      if (key === C.STORAGE_KEYS.CACHE_INDEX) {
+        indexWrites++;
+        if ((failure === 'index reservation' && indexWrites === 1) ||
+            (failure === 'final index' && indexWrites === 2)) throw fault;
+      }
+      if (failure === 'entry write' && key === C.STORAGE_KEYS.CACHE_PREFIX + 'new') throw fault;
+      return set(key, value);
+    };
+    store.del = key => {
+      if (failure === 'eviction delete' && key === C.STORAGE_KEYS.CACHE_PREFIX + 'old') throw fault;
+      return del(key);
+    };
+    assert.throws(() => cache.set('new', 'metadata', 'new'), error => error === fault);
+    if (failure === 'index reservation' || failure === 'entry write') {
+      assert.equal(cache.get('new', 'metadata'), null);
+      assert.equal(cache.get('old', 'metadata'), 'old');
+    }
+    store.set = set;
+    store.del = del;
+    const reopened = new ST.VideoCache(store);
+    reopened.clearAll();
+    assert.equal(reopened.get('old', 'metadata'), null);
+    assert.equal(reopened.get('new', 'metadata'), null);
+    assert.equal(store.map.has(C.STORAGE_KEYS.CACHE_PREFIX + 'old'), false);
+    assert.equal(store.map.has(C.STORAGE_KEYS.CACHE_PREFIX + 'new'), false);
+    assert.deepEqual(reopened.index(), []);
+  });
+}
+
+for (const failure of ['delete', 'index']) {
+  test(`cache clearAll propagates ${failure} failure and can be retried`, () => {
+    const store = memoryStore();
+    const cache = new ST.VideoCache(store);
+    cache.set('first', 'metadata', 'first');
+    cache.set('second', 'metadata', 'second');
+    const set = store.set;
+    const del = store.del;
+    const fault = new Error(failure);
+    store.del = key => {
+      if (failure === 'delete' && key === C.STORAGE_KEYS.CACHE_PREFIX + 'first') throw fault;
+      return del(key);
+    };
+    store.set = (key, value) => {
+      if (failure === 'index' && key === C.STORAGE_KEYS.CACHE_INDEX) throw fault;
+      return set(key, value);
+    };
+    assert.throws(() => cache.clearAll(), error => error === fault);
+    store.set = set;
+    store.del = del;
+    const reopened = new ST.VideoCache(store);
+    reopened.clearAll();
+    assert.equal(reopened.get('first', 'metadata'), null);
+    assert.equal(reopened.get('second', 'metadata'), null);
+    assert.equal(store.map.has(C.STORAGE_KEYS.CACHE_PREFIX + 'first'), false);
+    assert.equal(store.map.has(C.STORAGE_KEYS.CACHE_PREFIX + 'second'), false);
+    assert.deepEqual(reopened.index(), []);
+  });
+}
 
 test('cache TTL/LRU and history search, import and export', () => {
   let now = 1000;

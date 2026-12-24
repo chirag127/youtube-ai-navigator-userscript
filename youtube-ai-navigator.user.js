@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube AI Navigator
 // @namespace    https://github.com/chirag127/youtube-ai-navigator-userscript
-// @version      1.0.0
+// @version      1.0.2
 // @description  AI summaries, key insights, FAQ, chat, comment analysis, smart segments with SponsorBlock, auto-skip and an interactive transcript for YouTube. Bring your own Gemini key or use a keyless provider.
 // @author       chirag127
 // @license      MIT
@@ -363,25 +363,13 @@
     }
 
     function set(key, value) {
+      if (gmSet) gmSet(key, value);
       memory.set(key, value);
-      if (gmSet) {
-        try {
-          gmSet(key, value);
-        } catch (_err) {
-          // ignore
-        }
-      }
     }
 
     function del(key) {
+      if (gmDel) gmDel(key);
       memory.delete(key);
-      if (gmDel) {
-        try {
-          gmDel(key);
-        } catch (_err) {
-          // ignore
-        }
-      }
     }
 
     return { get, set, del, hasGM: Boolean(gmGet && gmSet) };
@@ -406,10 +394,9 @@
     }
 
     save(nextConfig) {
-      if (nextConfig) {
-        this.config = deepMerge(DEFAULT_CONFIG, nextConfig);
-      }
-      this.store.set(STORAGE_KEYS.CONFIG, this.config);
+      const next = nextConfig ? deepMerge(DEFAULT_CONFIG, nextConfig) : this.config;
+      this.store.set(STORAGE_KEYS.CONFIG, next);
+      this.config = next;
       for (const fn of this.listeners) {
         try {
           fn(this.config);
@@ -430,19 +417,19 @@
     set(path, value) {
       const parts = String(path).split('.');
       const last = parts.pop();
-      let cur = this.config;
+      const next = clone(this.config);
+      let cur = next;
       for (const part of parts) {
         if (part === '__proto__' || part === 'constructor' || part === 'prototype') return this.config;
         if (!cur[part] || typeof cur[part] !== 'object') cur[part] = {};
         cur = cur[part];
       }
       cur[last] = value;
-      return this.save();
+      return this.save(next);
     }
 
     reset() {
-      this.config = clone(DEFAULT_CONFIG);
-      return this.save();
+      return this.save(DEFAULT_CONFIG);
     }
 
     subscribe(fn) {
@@ -491,8 +478,7 @@
       if (parsed.ai && parsed.ai.providers) {
         parsed.ai.providers = normalizeProviders(parsed.ai.providers);
       }
-      this.config = deepMerge(DEFAULT_CONFIG, parsed);
-      return this.save();
+      return this.save(parsed);
     }
 
     // Read shared yt-core-lib AI configuration when available.
@@ -2680,6 +2666,7 @@
     }
 
     get(videoId, type) {
+      if (!this.index().some(e => e.videoId === videoId)) return null;
       const entry = this.store.get(this.prefix + videoId, null);
       if (!entry || typeof entry !== 'object') return null;
       const item = entry[type];
@@ -2689,13 +2676,20 @@
 
     set(videoId, type, data) {
       const key = this.prefix + videoId;
-      const entry = { ...(this.store.get(key, null) || {}) };
-      entry[type] = { at: this.now(), data };
-      this.store.set(key, entry);
-      const idx = this.index().filter(e => e.videoId !== videoId);
-      idx.unshift({ videoId, at: this.now() });
-      for (const old of idx.splice(this.maxEntries)) this.store.del(this.prefix + old.videoId);
+      const previousIndex = this.index();
+      const indexed = previousIndex.some(e => e.videoId === videoId);
+      const previous = this.store.get(key, null);
+      const entry = indexed ? { ...previous } : {};
+      const at = this.now();
+      entry[type] = { at, data };
+      // Never revive an orphan from an earlier failed write, even if this write fails too.
+      if (!indexed && previous !== null) this.store.del(key);
+      const idx = [{ videoId, at }, ...previousIndex.filter(e => e.videoId !== videoId)];
+      // Reserve cleanup tracking before writing data; retain evictions until their deletes succeed.
       this.store.set(this.indexKey, idx);
+      this.store.set(key, entry);
+      for (const old of idx.slice(this.maxEntries)) this.store.del(this.prefix + old.videoId);
+      this.store.set(this.indexKey, idx.slice(0, this.maxEntries));
     }
 
     clear(videoId) {

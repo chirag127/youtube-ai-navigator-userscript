@@ -20,6 +20,8 @@ A browser userscript for YouTube (`www.youtube.com` and `m.youtube.com`). It por
 - **Reference context**: Optional DeArrow community titles (hash-prefix read), Genius lyrics, Wikidata, Datamuse, MusicBrainz, OpenLibrary, Open-Meteo, Semantic Scholar, and keyed TMDB, IGDB, NewsData and Google Fact Check.
 - **History, cache & settings**: Per-video TTL/LRU cache, searchable analysis history with JSON export/import, opt-in Auto-Liker, and full settings UI with secret-free config backup.
 
+Cache reads require an indexed entry. Writes reserve cleanup tracking before saving data and report storage failures; an interrupted write can leave a partial cache, but **Clear cache** can be retried to remove all tracked entries. Unindexed leftovers from earlier versions are ignored, including after clearing or writing that video again.
+
 ## Install
 
 1. Install a userscript manager such as [ScriptCat](https://docs.scriptcat.org/), Violentmonkey or Tampermonkey.

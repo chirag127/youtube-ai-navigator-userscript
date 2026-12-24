@@ -1,6 +1,6 @@
 {
   "name": "youtube-ai-navigator-userscript",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "private": true,
   "description": "YouTube AI Navigator as a userscript: AI summaries, chat, comment analysis, smart segments, SponsorBlock and an interactive transcript.",
   "license": "MIT",

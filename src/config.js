@@ -310,25 +310,13 @@
     }
 
     function set(key, value) {
+      if (gmSet) gmSet(key, value);
       memory.set(key, value);
-      if (gmSet) {
-        try {
-          gmSet(key, value);
-        } catch (_err) {
-          // ignore
-        }
-      }
     }
 
     function del(key) {
+      if (gmDel) gmDel(key);
       memory.delete(key);
-      if (gmDel) {
-        try {
-          gmDel(key);
-        } catch (_err) {
-          // ignore
-        }
-      }
     }
 
     return { get, set, del, hasGM: Boolean(gmGet && gmSet) };
@@ -353,10 +341,9 @@
     }
 
     save(nextConfig) {
-      if (nextConfig) {
-        this.config = deepMerge(DEFAULT_CONFIG, nextConfig);
-      }
-      this.store.set(STORAGE_KEYS.CONFIG, this.config);
+      const next = nextConfig ? deepMerge(DEFAULT_CONFIG, nextConfig) : this.config;
+      this.store.set(STORAGE_KEYS.CONFIG, next);
+      this.config = next;
       for (const fn of this.listeners) {
         try {
           fn(this.config);
@@ -377,19 +364,19 @@
     set(path, value) {
       const parts = String(path).split('.');
       const last = parts.pop();
-      let cur = this.config;
+      const next = clone(this.config);
+      let cur = next;
       for (const part of parts) {
         if (part === '__proto__' || part === 'constructor' || part === 'prototype') return this.config;
         if (!cur[part] || typeof cur[part] !== 'object') cur[part] = {};
         cur = cur[part];
       }
       cur[last] = value;
-      return this.save();
+      return this.save(next);
     }
 
     reset() {
-      this.config = clone(DEFAULT_CONFIG);
-      return this.save();
+      return this.save(DEFAULT_CONFIG);
     }
 
     subscribe(fn) {
@@ -438,8 +425,7 @@
       if (parsed.ai && parsed.ai.providers) {
         parsed.ai.providers = normalizeProviders(parsed.ai.providers);
       }
-      this.config = deepMerge(DEFAULT_CONFIG, parsed);
-      return this.save();
+      return this.save(parsed);
     }
 
     // Read shared yt-core-lib AI configuration when available.
